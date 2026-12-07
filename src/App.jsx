@@ -13,14 +13,49 @@ import ClockScreen from './components/ClockScreen.jsx';
 // mock todos so design work keeps flowing while the backend catches up.
 const USE_CONVEX = Boolean(import.meta.env.VITE_CONVEX_URL);
 
-function useConvexTodos() {
+// useQuery throws during render when the server returns an error. Left alone
+// that unmounts the whole tree and the kiosk shows a black screen, so the
+// subscription lives in its own leaf component behind an error boundary.
+const QUERY_RETRY_MS = 30_000;
+
+function ConvexTodosFeed({ onTodos }) {
   const orgId = import.meta.env.VITE_ORG_ID;
   const todos = useQuery(
     anyApi.canvasTodos.listOrgTodosForKiosk,
     orgId ? { clerkOrgId: orgId } : 'skip',
-  ) ?? [];
+  );
+  useEffect(() => {
+    if (todos !== undefined) onTodos(todos);
+  }, [todos, onTodos]);
+  return null;
+}
+
+class QueryErrorBoundary extends React.Component {
+  state = { error: null };
+  static getDerivedStateFromError(error) {
+    return { error };
+  }
+  componentDidCatch(error) {
+    console.error('[kiosk] todo query failed; retrying in', QUERY_RETRY_MS, 'ms', error);
+    this.retry = setTimeout(() => this.setState({ error: null }), QUERY_RETRY_MS);
+  }
+  componentWillUnmount() {
+    clearTimeout(this.retry);
+  }
+  render() {
+    return this.state.error ? null : this.props.children;
+  }
+}
+
+function useConvexTodos() {
+  const [todos, setTodos] = useState([]);
+  const feed = (
+    <QueryErrorBoundary>
+      <ConvexTodosFeed onTodos={setTodos} />
+    </QueryErrorBoundary>
+  );
   const toggleTodo = () => {}; // read-only — toggling is disabled in kiosk mode
-  return { todos, toggleTodo };
+  return { todos, toggleTodo, feed };
 }
 
 function useMockTodos() {
@@ -304,7 +339,7 @@ const IconList = ({ size = 12 }) => (
 // -------------------- Component --------------------
 export default function App() {
   const [screen, setScreen] = useState(SCREEN_DEFAULT);
-  const { todos: baseTodos, toggleTodo: baseToggle } = useTodoData();
+  const { todos: baseTodos, toggleTodo: baseToggle, feed: todoFeed } = useTodoData();
   const [focusIdx, setFocusIdx] = useState(0);
   // See All covers the whole frame with the full to-do list; the calendar's
   // grid toggle covers it with the month view.
@@ -491,6 +526,7 @@ export default function App() {
 
   return (
     <div style={S.root}>
+      {todoFeed}
       <div
         style={S.frame}
         onPointerDown={onPointerDown}
